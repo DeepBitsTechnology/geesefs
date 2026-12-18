@@ -545,6 +545,13 @@ func (s *S3Backend) ListObjectsV2(params *s3.ListObjectsV2Input) (*s3.ListObject
 			return nil, "", err
 		}
 
+		// NextMarker is a key, url-encoded like the others. The V2 and ext-v1
+		// tokens are opaque (and may hold '+'), so ListBlobs never decodes the
+		// token; the V1 marker is decoded here, where it is known to be a key.
+		nextMarker := objs.NextMarker
+		if nextMarker != nil && objs.EncodingType != nil && *objs.EncodingType == s3.EncodingTypeUrl {
+			nextMarker = PString(decodeListKey(*nextMarker))
+		}
 		count := int64(len(objs.Contents))
 		v2Objs := s3.ListObjectsV2Output{
 			CommonPrefixes:        objs.CommonPrefixes,
@@ -556,7 +563,7 @@ func (s *S3Backend) ListObjectsV2(params *s3.ListObjectsV2Input) (*s3.ListObject
 			KeyCount:              &count,
 			MaxKeys:               objs.MaxKeys,
 			Name:                  objs.Name,
-			NextContinuationToken: objs.NextMarker,
+			NextContinuationToken: nextMarker,
 			Prefix:                objs.Prefix,
 			StartAfter:            objs.Marker,
 		}
@@ -672,13 +679,6 @@ func (s *S3Backend) ListBlobs(param *ListBlobsInput) (*ListBlobsOutput, error) {
 		decoded := decodeListKey(*s)
 		return &decoded
 	}
-	// A V2 continuation token is opaque, never encoded (and may hold '+'); only
-	// the V1 and ext-v1 markers ListObjectsV2 maps onto it are encoded keys.
-	nextToken := resp.NextContinuationToken
-	if !s.config.ListV2 {
-		nextToken = unescape(nextToken)
-	}
-
 	prefixes := make([]BlobPrefixOutput, 0)
 	items := make([]BlobItemOutput, 0)
 
@@ -699,7 +699,7 @@ func (s *S3Backend) ListBlobs(param *ListBlobsInput) (*ListBlobsOutput, error) {
 	return &ListBlobsOutput{
 		Prefixes:              prefixes,
 		Items:                 items,
-		NextContinuationToken: nextToken,
+		NextContinuationToken: resp.NextContinuationToken,
 		IsTruncated:           *resp.IsTruncated,
 		RequestId:             reqId,
 	}, nil
