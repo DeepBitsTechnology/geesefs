@@ -617,6 +617,18 @@ func (s *S3Backend) HeadBlob(param *HeadBlobInput) (*HeadBlobOutput, error) {
 	}, nil
 }
 
+// decodeListKey decodes a key S3 returned under encoding-type=url. S3 encodes a
+// space as '+' and a literal '+' as %2B (form encoding), so this must be
+// QueryUnescape: PathUnescape would list "a b" as "a+b". A key that does not
+// decode is returned raw.
+func decodeListKey(s string) string {
+	decoded, err := url.QueryUnescape(s)
+	if err != nil {
+		return s
+	}
+	return decoded
+}
+
 func (s *S3Backend) ListBlobs(param *ListBlobsInput) (*ListBlobsOutput, error) {
 	var maxKeys *int64
 
@@ -651,30 +663,31 @@ func (s *S3Backend) ListBlobs(param *ListBlobsInput) (*ListBlobsOutput, error) {
 	// here or filenames come back percent-encoded. Only decode when the response
 	// confirms url encoding (a store that ignored encoding-type must not have its
 	// raw keys mangled), and fall back to the raw value on a decode error so an
-	// entry is never dropped and the listing never fails. url.PathUnescape (not
-	// QueryUnescape) is required: QueryUnescape turns '+' into a space and would
-	// corrupt keys.
+	// entry is never dropped and the listing never fails.
 	urlEncoded := resp.EncodingType != nil && *resp.EncodingType == s3.EncodingTypeUrl
-	pathUnescape := func(s *string) *string {
+	unescape := func(s *string) *string {
 		if !urlEncoded || s == nil {
 			return s
 		}
-		decoded, err := url.PathUnescape(*s)
-		if err != nil {
-			return s
-		}
+		decoded := decodeListKey(*s)
 		return &decoded
+	}
+	// A V2 continuation token is opaque, never encoded (and may hold '+'); only
+	// the V1 and ext-v1 markers ListObjectsV2 maps onto it are encoded keys.
+	nextToken := resp.NextContinuationToken
+	if !s.config.ListV2 {
+		nextToken = unescape(nextToken)
 	}
 
 	prefixes := make([]BlobPrefixOutput, 0)
 	items := make([]BlobItemOutput, 0)
 
 	for _, p := range resp.CommonPrefixes {
-		prefixes = append(prefixes, BlobPrefixOutput{Prefix: pathUnescape(p.Prefix)})
+		prefixes = append(prefixes, BlobPrefixOutput{Prefix: unescape(p.Prefix)})
 	}
 	for _, i := range resp.Contents {
 		items = append(items, BlobItemOutput{
-			Key:          pathUnescape(i.Key),
+			Key:          unescape(i.Key),
 			ETag:         i.ETag,
 			LastModified: i.LastModified,
 			Size:         uint64(*i.Size),
@@ -686,7 +699,7 @@ func (s *S3Backend) ListBlobs(param *ListBlobsInput) (*ListBlobsOutput, error) {
 	return &ListBlobsOutput{
 		Prefixes:              prefixes,
 		Items:                 items,
-		NextContinuationToken: pathUnescape(resp.NextContinuationToken),
+		NextContinuationToken: nextToken,
 		IsTruncated:           *resp.IsTruncated,
 		RequestId:             reqId,
 	}, nil
